@@ -2335,8 +2335,12 @@ client.on('interactionCreate', async (interaction) => {
   } catch (error) {
     console.error('Interaction failed:', error);
     const response = { content: 'Something went wrong while handling that request. Please try again.', ephemeral: true };
-    if (interaction.deferred) await interaction.editReply(response);
-    else if (interaction.isRepliable() && !interaction.replied) await interaction.reply(response);
+    try {
+      if (interaction.deferred) await interaction.editReply(response);
+      else if (interaction.isRepliable() && !interaction.replied) await interaction.reply(response);
+    } catch (replyError) {
+      console.error('Could not send interaction error reply:', replyError);
+    }
   }
 });
 
@@ -2541,4 +2545,8 @@ client.on('messageCreate', async (message) => {
 });
 
 if (!process.env.DISCORD_TOKEN) throw new Error('Set DISCORD_TOKEN in your .env file.');
+client.on('error', (error) => console.error('Discord client error:', error));
+process.on('unhandledRejection', (reason) => console.error('Unhandled rejection:', reason));
+process.on('uncaughtException', (error) => console.error('Uncaught exception:', error));
+
 client.login(process.env.DISCORD_TOKEN);
