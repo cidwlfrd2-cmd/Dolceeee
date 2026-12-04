@@ -66,10 +66,11 @@ const { parseDmsOrderForm, parseDmsPremsForm } = require('../src/dms-order-form'
 const { multiplyAmounts, calculateExpression } = require('../src/multiplication');
 const { sendThenDeleteCommand } = require('../src/message-command-actions');
 const { setVoidedRole } = require('../src/voided-role');
+const { interactionHasCurrentRole } = require('../src/permissions');
 
 test('ticket panel contains only the three requested buttons', () => {
   const buttons = ticketPanelButtons().toJSON().components;
-  assert.deepEqual(buttons.map((button) => button.label), ['order', 'report', 'others']);
+  assert.deepEqual(buttons.map((button) => button.label), ['order', 'report', 'other']);
   assert.equal(buttons[0].style, buttons[1].style);
   assert.equal(buttons[0].style, buttons[2].style);
 });
@@ -192,9 +193,9 @@ test('report ticket modal requires the product, issue, and rules confirmation', 
   );
 });
 
-test('others ticket modal requires a partnership or concern description', () => {
+test('other ticket modal requires a request description', () => {
   const modal = othersTicketModal().toJSON();
-  assert.equal(modal.title, 'PARTNERSHIP / CONCERN');
+  assert.equal(modal.title, 'OTHER');
   assert.equal(modal.components.length, 1);
   assert.deepEqual(
     {
@@ -203,25 +204,19 @@ test('others ticket modal requires a partnership or concern description', () => 
       required: modal.components[0].components[0].required,
     },
     {
-      label: 'PARTNERSHIP / CONCERN',
-      placeholder: 'Type PARTNERSHIP or CONCERN',
+      label: 'DESCRIBE YOUR REQUEST',
+      placeholder: 'Type your request',
       required: true,
     },
   );
 });
 
-test('others ticket form accepts only partnership or concern', () => {
-  assert.deepEqual(parseOthersTicketForm({ type: ' partnership ' }), {
-    value: { type: 'PARTNERSHIP' },
-  });
-  assert.deepEqual(parseOthersTicketForm({ type: 'Concern' }), {
-    value: { type: 'CONCERN' },
-  });
-  assert.deepEqual(parseOthersTicketForm({ type: 'question' }), {
-    error: 'Please enter exactly PARTNERSHIP or CONCERN.',
+test('other ticket form accepts a free-text request', () => {
+  assert.deepEqual(parseOthersTicketForm({ type: ' I need help ' }), {
+    value: { type: 'I need help' },
   });
   assert.deepEqual(parseOthersTicketForm({ type: '' }), {
-    error: 'Please enter exactly PARTNERSHIP or CONCERN.',
+    error: 'Please describe your request.',
   });
 });
 
@@ -266,14 +261,14 @@ test('report ticket embed includes all submitted report form answers', () => {
   );
 });
 
-test('others ticket embed includes the submitted partnership or concern', () => {
+test('other ticket embed includes the submitted request', () => {
   const embed = ticketEmbed('others', { id: 'user-1' }, undefined, undefined, {
-    type: 'PARTNERSHIP',
+    type: 'I need help',
   }).toJSON();
 
   assert.deepEqual(
     embed.fields.map((field) => [field.name, field.value]),
-    [['PARTNERSHIP / CONCERN', 'PARTNERSHIP']],
+    [['OTHER', 'I need help']],
   );
 });
 
@@ -349,6 +344,24 @@ test('configured voided role is recognized for order-ticket blocking', () => {
   assert.equal(hasVoidedRole({ voidedRoleId: 'voided' }, (roleId) => roleId === 'voided'), true);
   assert.equal(hasVoidedRole({ voidedRoleId: 'voided' }, (roleId) => roleId === 'customer'), false);
   assert.equal(hasVoidedRole({}, () => true), false);
+});
+
+test('void-vouch role checks can force-fetch the member role state', async () => {
+  const interaction = {
+    user: { id: 'customer' },
+    guild: {
+      members: {
+        fetch: async (userId, options) => {
+          assert.equal(userId, 'customer');
+          assert.equal(options.force, true);
+          return { roles: { cache: { has: (roleId) => roleId === 'voided' } } };
+        },
+      },
+    },
+  };
+  assert.equal(await interactionHasCurrentRole(interaction, 'voided'), true);
+  assert.equal(await interactionHasCurrentRole(interaction, 'other-role'), false);
+  assert.equal(await interactionHasCurrentRole({ ...interaction, guild: null }, 'voided'), false);
 });
 
 test('voided role can be granted and removed idempotently', async () => {
@@ -433,10 +446,10 @@ test('ticket channel names include type, submitted form answer, and username', (
   assert.equal(ticketChannelName('order', 'Alex Smith', 'Latte'), 'order-latte-alex-smith');
   assert.equal(ticketChannelName('report', 'Alex Smith', 'Wrong item!'), 'report-wrong-item-alex-smith');
   assert.equal(
-    ticketChannelName('others', 'Alex Smith', 'I want to discuss a partnership'),
-    'others-partnership-concern-alex-smith',
+    ticketChannelName('others', 'Alex Smith', 'I need help'),
+    'others-other-alex-smith',
   );
-  assert.equal(ticketChannelName('others', 'Alex Smith'), 'others-partnership-concern-alex-smith');
+  assert.equal(ticketChannelName('others', 'Alex Smith'), 'others-other-alex-smith');
   assert.ok(ticketChannelName('order', 'Alex', 'A'.repeat(200)).length <= 100);
 });
 
@@ -642,7 +655,7 @@ test('expression result is formatted as a colorless V2 container', () => {
   ]);
 });
 
-test('payment reminder V2 container shows the server icon as a right-side thumbnail', () => {
+test('payment reminder V2 container shows the server icon and GCash image without buttons', () => {
   const container = paymentReminderContainer('https://cdn.example/server.png').toJSON();
   assert.equal(container.type, 17);
   assert.equal(container.accent_color, 0x3478c7);
@@ -658,7 +671,7 @@ test('payment reminder V2 container shows the server icon as a right-side thumbn
         '_ _ ⚬  please complete your payment within 12 hrs.',
         '_ _ ⚬  order    will    be    processed   once   verified.',
         '_ _ ⚬  strictly   no   rushing  of  orders.   thank  you!',
-        '_ _ ⚬  click  ` pay `  to  proceed,  ` no `  to  cancel.',
+        '_ _ ⚬  use  the  payment  details  below  to  complete  your  payment.',
         '_ _',
         '_ _ ─────────────  <:purplecupcake:1557485583960379402>  ─────────────',
       ].join('\n'),
@@ -668,19 +681,20 @@ test('payment reminder V2 container shows the server icon as a right-side thumbn
       media: { url: 'https://cdn.example/server.png' },
     },
   });
-  const buttonRow = container.components[1];
-  assert.equal(buttonRow.type, 1);
-  assert.deepEqual(
-    buttonRow.components.map(({ label, custom_id }) => [label, custom_id]),
-    [['pay', 'payment:yes'], ['no', 'payment:no']],
-  );
+  assert.deepEqual(container.components[1], {
+    type: 12,
+    items: [{ media: { url: 'attachment://gcash-payment.png' } }],
+  });
 });
 
 test('payment reminder V2 container supports servers without a custom icon', () => {
   const container = paymentReminderContainer(null).toJSON();
   assert.equal(container.type, 17);
   assert.equal(container.components.length, 2);
-  assert.equal(container.components[1].type, 1);
+  assert.deepEqual(container.components[1], {
+    type: 12,
+    items: [{ media: { url: 'attachment://gcash-payment.png' } }],
+  });
   assert.equal(
     container.components[0].content,
     [
@@ -691,7 +705,7 @@ test('payment reminder V2 container supports servers without a custom icon', () 
       '_ _ ⚬  please complete your payment within 12 hrs.',
       '_ _ ⚬  order    will    be    processed   once   verified.',
       '_ _ ⚬  strictly   no   rushing  of  orders.   thank  you!',
-      '_ _ ⚬  click  ` pay `  to  proceed,  ` no `  to  cancel.',
+      '_ _ ⚬  use  the  payment  details  below  to  complete  your  payment.',
       '_ _',
       '_ _ ─────────────  <:purplecupcake:1557485583960379402>  ─────────────',
     ].join('\n'),
@@ -702,7 +716,7 @@ test('/payment offers Trudis and Giyu in a dropdown with the requested prompt', 
   const container = paymentMethodContainer().toJSON();
   assert.equal(container.type, 17);
   assert.equal(container.components.length, 2);
-  assert.equal(container.components[0].content, 'who do you want to handle your order?');
+  assert.equal(container.components[0].content, 'who handle your ticket?');
   const menu = container.components[1].components[0];
   assert.deepEqual(
     {
@@ -712,7 +726,7 @@ test('/payment offers Trudis and Giyu in a dropdown with the requested prompt', 
     },
     {
       customId: 'payment:method',
-      placeholder: 'who do you want to handle your order?',
+      placeholder: 'who handle your ticket?',
       options: [['trudis', 'trudis'], ['giyu', 'giyu']],
     },
   );
@@ -1202,6 +1216,20 @@ test('bot pronouns shortcut is not registered', () => {
 test('removed ticket role setup message commands are not recognized', () => {
   assert.equal(parseTicketMessageCommand(',ticket setup staff_role 123456789012345678'), null);
   assert.equal(parseTicketMessageCommand(',ticket setup ownersv_role 123456789012345678'), null);
+});
+
+test('message command supports an optional image attachment', () => {
+  const messageCommand = commands.find((command) => command.name === 'message');
+  const options = messageCommand.options;
+  assert.equal(options.find((option) => option.name === 'text')?.required, true);
+  assert.equal(options.find((option) => option.name === 'channel')?.required, false);
+  assert.equal(options.find((option) => option.name === 'image')?.required, false);
+});
+
+test('slash command names are registered only once', () => {
+  const names = commands.map((command) => command.name);
+  assert.equal(new Set(names).size, names.length);
+  assert.equal(names.filter((name) => name === 'order').length, 1);
 });
 
 test('help command lists registered commands, subcommands, and message shortcuts', () => {

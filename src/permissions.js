@@ -7,6 +7,16 @@ function memberHasRole(interaction, roleId) {
     : roles?.cache?.has(roleId) ?? false;
 }
 
+async function interactionHasCurrentRole(interaction, roleId) {
+  if (!roleId || !interaction.guild?.members?.fetch) return false;
+  try {
+    const member = await interaction.guild.members.fetch(interaction.user.id, { force: true });
+    return member.roles.cache.has(roleId);
+  } catch (error) {
+    return false;
+  }
+}
+
 function isStaff(interaction, settings = {}) {
   const staffRoleIds = [settings?.staffRoleId, settings?.ownerRoleId, settings?.adminRoleId].filter(Boolean);
   if (staffRoleIds.length) {
@@ -29,6 +39,7 @@ function hasConfiguredOwnerRole(interaction, settings = {}) {
 
 module.exports = {
   memberHasRole,
+  interactionHasCurrentRole,
   isStaff,
   isOrderStaff,
   hasConfiguredOwnerRole,

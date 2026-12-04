@@ -64,10 +64,10 @@ module.exports = [
         .setRequired(true)))
     .addSubcommand((subcommand) => subcommand
       .setName('psm')
-      .setDescription('Choose who can view partnership and concern tickets.')
+      .setDescription('Choose who can view other tickets.')
       .addRoleOption((option) => option
         .setName('role')
-        .setDescription('Role allowed to view partnership and concern tickets')
+        .setDescription('Role allowed to view other tickets')
         .setRequired(true))),
   new SlashCommandBuilder()
     .setName('tip')
@@ -174,7 +174,10 @@ module.exports = [
     .addChannelOption((option) => option
       .setName('channel')
       .setDescription('Channel to post in; defaults to this channel')
-      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
+      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+    .addAttachmentOption((option) => option
+      .setName('image')
+      .setDescription('Optional image to attach')),
   new SlashCommandBuilder()
     .setName('robuxform')
     .setDescription('Post the Robux fill-up form.'),

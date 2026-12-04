@@ -481,6 +481,9 @@ test('completed orders can be marked voided once with the automatic-close reason
   assert.equal(voidedOrder.voidReason, 'No Vouch = Voided');
   assert.equal(store.getOrder(order.id).voidedAt, voidedAt);
   assert.equal(store.markOrderVoided(order.id, 'No Vouch = Voided'), null);
+  assert.ok(store.markWarrantyVoidNotified(order.id, voidedAt));
+  assert.equal(store.getOrder(order.id).warrantyVoidNotifiedAt, voidedAt);
+  assert.equal(store.markWarrantyVoidNotified(order.id, voidedAt), null);
 });
 
 test('completed orders persist a unique snapshot of the customer roles for vouch restoration', () => {

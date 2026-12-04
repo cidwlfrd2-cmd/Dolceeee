@@ -20,19 +20,32 @@ if (missing.length > 0) {
 }
 
 const rest = new REST({ version: '10' }).setToken(DISCORD_TOKEN);
-const deployments = DISCORD_GUILD_ID
-  ? [
-    rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), { body: [] }),
-    rest.put(
-      Routes.applicationGuildCommands(DISCORD_CLIENT_ID, DISCORD_GUILD_ID),
-      { body: commands },
-    ),
-  ]
-  : [rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), { body: commands })];
+const names = new Set();
+const uniqueCommands = commands.filter((command) => {
+  if (names.has(command.name)) return false;
+  names.add(command.name);
+  return true;
+});
 
-Promise.all(deployments)
+async function deployCommands() {
+  if (DISCORD_GUILD_ID) {
+    await rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), { body: [] });
+    await rest.put(
+      Routes.applicationGuildCommands(DISCORD_CLIENT_ID, DISCORD_GUILD_ID),
+      { body: [] },
+    );
+    await rest.put(
+      Routes.applicationGuildCommands(DISCORD_CLIENT_ID, DISCORD_GUILD_ID),
+      { body: uniqueCommands },
+    );
+  } else {
+    await rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), { body: uniqueCommands });
+  }
+}
+
+deployCommands()
   .then(() => console.log(
-    `Registered ${commands.length} commands ${DISCORD_GUILD_ID ? 'in the development server only' : 'globally'}.`,
+    `Registered ${uniqueCommands.length} commands ${DISCORD_GUILD_ID ? 'in the development server only' : 'globally'}.`,
   ))
   .catch((error) => {
     console.error('Could not register slash commands:', error);

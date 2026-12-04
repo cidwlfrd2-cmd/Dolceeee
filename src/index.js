@@ -31,7 +31,6 @@ const {
   warrantyActivatedContainer,
   vouchPreviewButtons,
   voidedOrderMessage,
-  paymentDetailsEmbed,
   orderTicketTermsContainer,
   vouchReminderContainer,
   vouchFormModal,
@@ -105,6 +104,7 @@ const commands = require('./commands');
 const { parseGiveawayDuration, selectGiveawayWinners } = require('./giveaway-utils');
 const {
   memberHasRole,
+  interactionHasCurrentRole,
   isOrderStaff,
   isStaff,
   hasConfiguredOwnerRole,
@@ -114,6 +114,7 @@ const {
   restoreMemberRoles,
   setVoidedRole,
 } = require('./voided-role');
+const { sendVoidedOrderNotification } = require('./voided-order-notification');
 
 const store = new OrderStore();
 const client = new Client({
@@ -127,6 +128,7 @@ const client = new Client({
 const stickyRefreshes = new Map();
 const ticketClaimLocks = new Map();
 const scheduledVoidChecks = new Map();
+const VOID_NOTIFICATION_RETRY_MS = 5 * 60 * 1000;
 const scheduledOrderExpirations = new Map();
 const scheduledGiveawayEnds = new Map();
 const pendingTicketClosures = new Map();
@@ -495,6 +497,17 @@ async function handleVouchPreviewButton(interaction) {
   if (action !== 'confirm') {
     return interaction.reply({ content: 'This vouch action is not valid.', ephemeral: true });
   }
+  if (preview.voidedRecovery) {
+    const settings = store.getSettings(preview.guildId);
+    if (!settings?.voidedRoleId
+      || !await interactionHasCurrentRole(interaction, settings.voidedRoleId)) {
+      discardVouchPreview(previewId);
+      return interaction.reply({
+        content: 'You no longer have the configured voided role and cannot confirm this vouch.',
+        ephemeral: true,
+      });
+    }
+  }
 
   preview.processing = true;
   await interaction.deferUpdate();
@@ -692,68 +705,83 @@ async function handleTicketCloseReasonModal(interaction) {
   return closeTicketChannel(interaction, channel, ownerId, reason);
 }
 
-function scheduleVoidCheckForOrder(order) {
-  if (!order || order.status !== 'completed' || order.voidedAt) return;
+function scheduleVoidCheckForOrder(order, delayOverride = null) {
+  if (!order
+    || order.status !== 'completed'
+    || (order.voidedAt && order.warrantyVoidNotifiedAt)) return;
+  const notificationPending = Boolean(order.voidedAt);
+  const settings = store.getSettings(order.guildId);
+  if (notificationPending && !settings?.voidedChannelId) return;
   const finishedAt = order.finishedAt ? new Date(order.finishedAt).getTime() : Date.now();
-  const delay = Math.max(0, finishedAt + 12 * 60 * 60 * 1000 - Date.now());
+  const delay = delayOverride
+    ?? (notificationPending ? 0 : Math.max(0, finishedAt + 12 * 60 * 60 * 1000 - Date.now()));
   if (scheduledVoidChecks.has(order.id)) return;
   const timeoutId = setTimeout(async () => {
     scheduledVoidChecks.delete(order.id);
     const currentOrder = store.getOrder(order.id);
-    if (!currentOrder || currentOrder.status !== 'completed' || currentOrder.voidedAt) return;
-    const hasTicketVouch = currentOrder.sourceChannelId
-      && store.hasVouchForTicket(currentOrder.guildId, currentOrder.sourceChannelId);
-    const vouchDeadline = finishedAt + VOUCH_WINDOW_MS;
-    if (hasTicketVouch
-      || store.hasVouchWithinWindow(currentOrder.guildId, currentOrder.customerId, finishedAt, vouchDeadline)) return;
-    const settings = store.getSettings(currentOrder.guildId);
+    if (!currentOrder || currentOrder.status !== 'completed') return;
     const voidReason = 'No Vouch = Voided';
-    store.markOrderVoided(currentOrder.id, voidReason);
-    await updateVoidedRole(currentOrder.guildId, currentOrder.customerId, true);
-
-    if (settings?.voidedChannelId) {
+    if (!currentOrder.voidedAt) {
+      const hasTicketVouch = currentOrder.sourceChannelId
+        && store.hasVouchForTicket(currentOrder.guildId, currentOrder.sourceChannelId);
+      const vouchDeadline = finishedAt + VOUCH_WINDOW_MS;
+      if (hasTicketVouch
+        || store.hasVouchWithinWindow(currentOrder.guildId, currentOrder.customerId, finishedAt, vouchDeadline)) return;
+      if (!store.markOrderVoided(currentOrder.id, voidReason)) return;
       try {
-        const channel = await client.channels.fetch(settings.voidedChannelId);
-        if (!channel
-          || channel.guildId !== currentOrder.guildId
-          || !channel.isTextBased()
-          || typeof channel.send !== 'function') {
-          throw new Error(`Configured voided channel ${settings.voidedChannelId} is unavailable or not a sendable server text channel.`);
-        }
-        const user = await client.users.fetch(currentOrder.customerId).catch(() => null);
-        await sendV2(channel, standardPayload({
-          content: voidedOrderMessage(
-            user ?? { id: currentOrder.customerId, username: `user-${currentOrder.customerId}` },
-            currentOrder.items ?? currentOrder.item ?? 'Unknown product',
-          ),
-          allowedMentions: { users: [currentOrder.customerId] },
-        }));
+        await updateVoidedRole(currentOrder.guildId, currentOrder.customerId, true);
       } catch (error) {
-        console.error(`Could not post void notification for order ${currentOrder.id}:`, error);
+        console.error(`Could not assign the voided role for order ${currentOrder.id}:`, error);
       }
     }
 
-    try {
-      const ticketChannel = currentOrder.sourceChannelId
-        ? await client.channels.fetch(currentOrder.sourceChannelId)
-        : null;
-      if (ticketChannel
-        && ticketChannel.guildId === currentOrder.guildId
-        && ticketChannel.isTextBased()
-        && ticketOwnerId(ticketChannel) === currentOrder.customerId) {
-        await archiveAndDeleteTicket(
-          ticketChannel,
-          currentOrder.customerId,
-          client.user.id,
-          client.user.tag,
-          voidReason,
-        );
+    const updatedOrder = store.getOrder(currentOrder.id);
+    const currentSettings = store.getSettings(currentOrder.guildId);
+    if (!updatedOrder.warrantyVoidNotifiedAt) {
+      if (currentSettings?.voidedChannelId) {
+        try {
+          await sendVoidedOrderNotification(updatedOrder, { client, settings: currentSettings });
+          store.markWarrantyVoidNotified(updatedOrder.id);
+        } catch (error) {
+          console.error(`Could not post void notification for order ${updatedOrder.id}:`, error);
+          scheduleVoidCheckForOrder(updatedOrder, VOID_NOTIFICATION_RETRY_MS);
+        }
+      } else {
+        console.error(`Could not post void notification for order ${updatedOrder.id}: no voided channel is configured.`);
       }
-    } catch (error) {
-      console.error(`Could not automatically close ticket for order ${currentOrder.id} after 12 hours without a vouch:`, error);
+    }
+
+    if (!notificationPending) {
+      try {
+        const ticketChannel = currentOrder.sourceChannelId
+          ? await client.channels.fetch(currentOrder.sourceChannelId)
+          : null;
+        if (ticketChannel
+          && ticketChannel.guildId === currentOrder.guildId
+          && ticketChannel.isTextBased()
+          && ticketOwnerId(ticketChannel) === currentOrder.customerId) {
+          await archiveAndDeleteTicket(
+            ticketChannel,
+            currentOrder.customerId,
+            client.user.id,
+            client.user.tag,
+            voidReason,
+          );
+        }
+      } catch (error) {
+        console.error(`Could not automatically close ticket for order ${currentOrder.id} after 12 hours without a vouch:`, error);
+      }
     }
   }, delay);
   scheduledVoidChecks.set(order.id, timeoutId);
+}
+
+function schedulePendingVoidNotifications(guildId) {
+  for (const order of store.listCompleted(guildId)) {
+    if (order.voidedAt && !order.warrantyVoidNotifiedAt) {
+      scheduleVoidCheckForOrder(order);
+    }
+  }
 }
 
 async function updateVoidedRole(guildId, userId, enabled) {
@@ -922,7 +950,7 @@ async function handleGiveawayButton(interaction) {
 async function restoreScheduledVoidChecks() {
   const state = store.read();
   for (const order of state.orders ?? []) {
-    if (order.status === 'completed' && !order.voidedAt) {
+    if (order.status === 'completed' && (!order.voidedAt || !order.warrantyVoidNotifiedAt)) {
       scheduleVoidCheckForOrder(order);
     }
   }
@@ -1385,14 +1413,14 @@ async function handleCommand(interaction) {
     try {
       await updateOthersTicketRoleAccess(interaction.guild, previousSettings, settings);
     } catch (error) {
-      console.error('Could not update partnership and concern ticket visibility:', error);
+      console.error('Could not update other ticket visibility:', error);
       return interaction.reply({
-        content: `The PSM role is set to **${role.name}**, but I could not update every existing partnership/concern ticket. Check that I can manage channel permissions.`,
+        content: `The PSM role is set to **${role.name}**, but I could not update every existing other ticket. Check that I can manage channel permissions.`,
         ephemeral: true,
       });
     }
     return interaction.reply({
-      content: `**${role.name}** can now view partnership and concern tickets. Existing open tickets were updated.`,
+      content: `**${role.name}** can now view other tickets. Existing open tickets were updated.`,
       ephemeral: true,
     });
   }
@@ -1458,6 +1486,7 @@ async function handleCommand(interaction) {
       return interaction.reply({ content: 'Choose a text channel in this server.', ephemeral: true });
     }
     store.setSettings(interaction.guildId, { voidedChannelId: channel.id });
+    schedulePendingVoidNotifications(interaction.guildId);
     return interaction.reply({ content: `Voided-order alerts will be posted in ${channel}.`, ephemeral: true });
   }
 
@@ -1503,6 +1532,7 @@ async function handleCommand(interaction) {
       return interaction.reply({ content: 'Choose a text channel in this server.', ephemeral: true });
     }
     store.setSettings(interaction.guildId, { voidedChannelId: channel.id });
+    schedulePendingVoidNotifications(interaction.guildId);
     return interaction.reply({ content: `Voided-order alerts will be posted in ${channel}.`, ephemeral: true });
   }
 
@@ -1735,8 +1765,18 @@ async function handleCommand(interaction) {
       return interaction.reply({ content: 'Choose a text channel where the bot can send messages.', ephemeral: true });
     }
     const text = interaction.options.getString('text', true);
+    const image = interaction.options.getAttachment('image');
+    if (image?.contentType && !image.contentType.startsWith('image/')) {
+      return interaction.reply({ content: 'The attachment must be an image.', ephemeral: true });
+    }
     await sendV2(channel, {
       content: text,
+      ...(image ? {
+        files: [{
+          attachment: image.url,
+          name: image.name ?? 'image',
+        }],
+      } : {}),
       allowedMentions: { parse: [] },
     });
     return interaction.reply({ content: `Message posted in ${channel}.`, ephemeral: true });
@@ -1819,7 +1859,8 @@ async function handleCommand(interaction) {
   if (interaction.commandName === 'vouch') {
     const settings = store.getSettings(interaction.guildId);
     if (interaction.channelId === settings?.voidVouchChannelId) {
-      if (!hasVoidedRole(settings, (roleId) => memberHasRole(interaction, roleId))) {
+      if (!settings?.voidedRoleId
+        || !await interactionHasCurrentRole(interaction, settings.voidedRoleId)) {
         return interaction.reply({ content: 'Only members with the configured voided role can vouch in this channel.', ephemeral: true });
       }
       const order = await getEligibleVoidedVouchOrder(interaction.guildId, interaction.user.id);
@@ -2247,17 +2288,6 @@ async function handlePaymentButton(interaction) {
   if (interaction.user.id !== ownerId) {
     return interaction.reply({ content: 'Only the ticket creator can use these payment options.', ephemeral: true });
   }
-  if (interaction.customId === 'payment:yes') {
-    return interaction.reply({
-      embeds: [paymentDetailsEmbed()],
-      files: [{
-        attachment: path.join(__dirname, '..', 'assets', 'gcash-payment.png'),
-        name: 'gcash-payment.png',
-      }],
-      allowedMentions: { parse: [] },
-      ephemeral: true,
-    });
-  }
   const paymentMethod = interaction.values?.[0]
     ?? interaction.customId.match(/^payment:method:(trudis|giyu)$/)?.[1];
   if (paymentMethod === 'trudis') {
@@ -2275,12 +2305,13 @@ async function handlePaymentButton(interaction) {
   if (paymentMethod === 'giyu') {
     await sendV2(channel, {
       components: [paymentReminderContainer(channel.guild?.iconURL())],
+      files: [{
+        attachment: path.join(__dirname, '..', 'assets', 'gcash-payment.png'),
+        name: 'gcash-payment.png',
+      }],
       allowedMentions: { parse: [] },
     });
     return interaction.reply({ content: 'Giyu payment details sent in this ticket.', ephemeral: true });
-  }
-  if (interaction.customId === 'payment:no') {
-    return requestTicketClosure(interaction, channel, ownerId, 'customer');
   }
 }
 
@@ -2423,6 +2454,7 @@ client.on('messageCreate', async (message) => {
         return;
       }
       store.setSettings(message.guild.id, { voidedChannelId: channel.id });
+      schedulePendingVoidNotifications(message.guild.id);
       await message.reply(`Voided-order alerts will be posted in ${channel}.`);
       return;
     }

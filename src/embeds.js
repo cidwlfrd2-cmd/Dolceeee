@@ -330,7 +330,7 @@ function paymentReminderContainer(serverIconUrl) {
     '_ _ ⚬  please complete your payment within 12 hrs.',
     '_ _ ⚬  order    will    be    processed   once   verified.',
     '_ _ ⚬  strictly   no   rushing  of  orders.   thank  you!',
-    '_ _ ⚬  click  ` pay `  to  proceed,  ` no `  to  cancel.',
+    '_ _ ⚬  use  the  payment  details  below  to  complete  your  payment.',
     '_ _',
     '_ _ ─────────────  <:purplecupcake:1557485583960379402>  ─────────────',
   ].join('\n');
@@ -343,17 +343,19 @@ function paymentReminderContainer(serverIconUrl) {
   } else {
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(reminderText));
   }
-  return container.addActionRowComponents(paymentReminderButtons());
+  return container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+    new MediaGalleryItemBuilder().setURL('attachment://gcash-payment.png'),
+  ));
 }
 
 function paymentMethodContainer() {
   return new ContainerBuilder()
     .setAccentColor(0x3478c7)
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent('who do you want to handle your order?'))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('who handle your ticket?'))
     .addActionRowComponents(new ActionRowBuilder().addComponents(
       new StringSelectMenuBuilder()
         .setCustomId('payment:method')
-        .setPlaceholder('who do you want to handle your order?')
+        .setPlaceholder('who handle your ticket?')
         .addOptions(
           { label: 'trudis', value: 'trudis' },
           { label: 'giyu', value: 'giyu' },
@@ -462,19 +464,6 @@ function paymentDetailsEmbed() {
     .setColor(0x3478c7)
     .setDescription('**🧁 payment method: gcash**\ngcash initials: H. C. S.\ngcash number: `09639298459`\npls send screenshot of the receipt, ty!')
     .setThumbnail('attachment://gcash-payment.png');
-}
-
-function paymentReminderButtons() {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId('payment:yes')
-      .setLabel('pay')
-      .setStyle(ButtonStyle.Success),
-    new ButtonBuilder()
-      .setCustomId('payment:no')
-      .setLabel('no')
-      .setStyle(ButtonStyle.Danger),
-  );
 }
 
 function vouchPreviewButtons(previewId) {
@@ -669,7 +658,7 @@ function ticketPanelButtons() {
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('ticket:others')
-      .setLabel('others')
+      .setLabel('other')
       .setStyle(ButtonStyle.Secondary),
   );
 }
@@ -753,16 +742,16 @@ function reportTicketModal() {
 function othersTicketModal() {
   return new ModalBuilder()
     .setCustomId('ticket:others-form')
-    .setTitle('PARTNERSHIP / CONCERN')
+    .setTitle('OTHER')
     .addComponents(
       new ActionRowBuilder().addComponents(
         new TextInputBuilder()
           .setCustomId('ticket-others-message')
-          .setLabel('PARTNERSHIP / CONCERN')
+          .setLabel('DESCRIBE YOUR REQUEST')
           .setStyle(TextInputStyle.Short)
           .setRequired(true)
           .setMaxLength(20)
-          .setPlaceholder('Type PARTNERSHIP or CONCERN'),
+          .setPlaceholder('Type your request'),
       ),
     );
 }
@@ -798,7 +787,7 @@ function ticketEmbed(type, user, orderForm, reportForm, othersForm) {
     );
   }
   if (othersForm) {
-    embed.addFields({ name: 'PARTNERSHIP / CONCERN', value: othersForm.type });
+    embed.addFields({ name: 'OTHER', value: othersForm.type });
   }
   return embed;
 }
@@ -980,7 +969,6 @@ module.exports = {
   vouchEmbed,
   warrantyActivatedContainer,
   paymentDetailsEmbed,
-  paymentReminderButtons,
   orderTicketTermsContainer,
   vouchLinkButton,
   vouchReminderContainer,

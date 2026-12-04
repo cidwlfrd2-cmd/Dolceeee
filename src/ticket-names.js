@@ -10,7 +10,7 @@ function slug(value, maxLength) {
 function ticketChannelName(type, username, product) {
   const usernameSlug = slug(username, 32) || 'customer';
   const productSlug = type === 'others'
-    ? 'partnership-concern'
+    ? 'other'
     : product ? slug(product, 50) : '';
   return [type, productSlug, usernameSlug].filter(Boolean).join('-').slice(0, 100).replace(/-+$/g, '');
 }
